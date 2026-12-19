@@ -22,7 +22,7 @@ vi.mock('@/lib/dates/iso', async (importOriginal) => ({
 
 const { createServiceClient } = await import('@/lib/supabase/server')
 const { cancelDividend, ku31YearHasDividend, payDividend, recordLedgerDividend } = await import('../dividends')
-const { dropEmptyKu31Deadline, raiseLedgerKu31Deadlines } = await import('../deadlines')
+const { settleKu31Deadline, raiseLedgerKu31Deadlines } = await import('../deadlines')
 
 const COMPANY = 'company-1'
 /** Another company with a 2026 dividend, old books and open reminders of its own: nothing here may count or write its rows. */
@@ -482,10 +482,11 @@ describe('a closed reminder answers for the dividends known when it was closed',
 
     it.each([
       { first: true, second: false, open: [2024] },
+      // An answer that KU31 lacks one stands until that one is withdrawn or the reminder is ticked off.
       { first: false, second: true, open: [2024] },
       { first: false, second: false, open: [2024] },
       { first: true, second: true, open: [] },
-    ])('reported: $first and $second', async ({ first, second, open }) => {
+    ])('KU31 is filed: $first and then $second', async ({ first, second, open }) => {
       expect(await two(first, second)).toEqual(open)
     })
 
@@ -496,6 +497,123 @@ describe('a closed reminder answers for the dividends known when it was closed',
       await record({ ku31_already_filed: false })
       expect(openYears()).toEqual([2024])
     })
+  })
+})
+
+describe('"KU31 is filed already" is about every dividend of the year, not only the one recorded', () => {
+  /** One dividend paid out in two transfers: 60 000 to Anna, 40 000 to Bo. */
+  const toAnna = { payout_entry_id: 'late', recipients: [{ party_id: ANNA, amount: 60_000 }] }
+  const toBo = { payout_entry_id: 'late-2', recipients: [{ party_id: BO, amount: 40_000 }] }
+
+  describe('another dividend of the year is only in the ledger, its reminder open', () => {
+    const of2026 = { decided_on: '2026-05-20', paid_on: '2026-05-20' }
+    beforeEach(async () => {
+      decision('decision', '2026-05-20', 100_000)
+      decision('own', '2026-11-20', 40_000)
+      payout('own-paid', '2026-12-01', 40_000)
+      expect(await dailyJob()).toBe(1)
+      payout('late', '2027-03-10', 100_000)
+      clock.today = '2027-03-20'
+    })
+
+    it('stays open when KU31 lacks the other', async () => {
+      await record({ ...of2026, ku31_already_filed: false })
+      expect([openYears(), closedYears()]).toEqual([[2026], []])
+    })
+
+    it('is done when KU31 has both, and stays done when the other is recorded too', async () => {
+      await record({ ...of2026, ku31_already_filed: true })
+      expect([openYears(), closedYears()]).toEqual([[], [2026]])
+      await record({ ...of2026, payout_entry_id: 'own-paid', recipients: [{ party_id: ANNA, amount: 40_000 }], ku31_already_filed: true })
+      await dailyJob()
+      expect([openYears(), closedYears()]).toEqual([[], [2026]])
+    })
+  })
+
+  describe.each([
+    { paid: 'the same year', day: '2024-06-10', before: [] },
+    { paid: 'the same year, its reminder open', day: '2024-06-10', before: [2024] },
+    { paid: 'two years later', day: '2026-03-10', before: [2026] },
+  ])('a dividend of 2024 to two owners in two transfers, paid $paid', ({ day, before }) => {
+    beforeEach(() => {
+      decision('decision', '2024-05-20', 100_000)
+      payout('late', day, 60_000)
+      payout('late-2', day, 40_000)
+      before.forEach((year) => reminder(year))
+    })
+
+    it('KU31 for 2024 has both: nobody is reminded of anything', async () => {
+      await record({ ...toAnna, ku31_already_filed: true })
+      await record({ ...toBo, ku31_already_filed: true })
+      expect([openYears(), closedYears()]).toEqual([[], [2024]])
+    })
+
+    it.each([{ who: 'somebody says so', answer: false }, { who: 'nobody was asked', answer: undefined }])('KU31 for 2024 lacks one of them: 2024 has a reminder when $who', async ({ answer }) => {
+      await record({ ...toAnna, ku31_already_filed: answer })
+      await record({ ...toBo, ku31_already_filed: answer })
+      expect(openYears()).toEqual([2024])
+    })
+  })
+
+  it('a late payout recorded as not filed, withdrawn and entered again as filed', async () => {
+    decision('decision', '2024-05-20', 100_000)
+    payout('late', '2026-03-10', 100_000)
+    await record()
+    await withdraw()
+    expect(openYears()).toEqual([2024, 2026])
+    await record({ ku31_already_filed: true })
+    expect([openYears(), closedYears()]).toEqual([[], [2024]])
+  })
+})
+
+describe("the payout's year has a dividend of its own that nobody has recorded: it has a reminder too", () => {
+  const two = () => {
+    decision('decision', '2024-06-20', 100_000)
+    payout('late', '2025-02-10', 100_000)
+    decision('own', '2025-06-20', 40_000)
+    payout('own-paid', '2025-06-25', 40_000)
+  }
+
+  it('a 2024 dividend paid out in 2025, beside one of 2025', async () => {
+    two()
+    await record()
+    expect(openYears()).toEqual([2024, 2025])
+  })
+
+  it('but not again when somebody closed the one of 2025', async () => {
+    two()
+    reminder(2025, { is_completed: true, completed_at: '2026-01-31T10:00:00Z' })
+    await record()
+    expect([openYears(), closedYears()]).toEqual([[2024], [2025]])
+  })
+
+  it('both paid straight from eget kapital, which the daily job does not see', async () => {
+    verifikat('late', '2026-03-10', [['2091', 100_000, 0], ['1930', 0, 100_000]])
+    verifikat('own', '2026-05-20', [['2091', 40_000, 0], ['1930', 0, 40_000]])
+    await record()
+    expect(openYears()).toEqual([2024, 2026])
+  })
+})
+
+describe('the company has the kontrolluppgifter deadline on, which covers the year to file', () => {
+  beforeEach(() => {
+    tables.company_settings![0]!.kontrolluppgifter_enabled = true
+    payout('late', '2026-03-10', 100_000)
+  })
+
+  it.each([
+    { ku31_already_filed: false, open: [2024], closed: [] },
+    { ku31_already_filed: true, open: [], closed: [2024] },
+  ])('an earlier year has a reminder of its own, done when its KU31 is filed ($ku31_already_filed)', async ({ ku31_already_filed, open, closed }) => {
+    reminder(2026)
+    await record({ ku31_already_filed })
+    expect([openYears(), closedYears()]).toEqual([open, closed])
+  })
+
+  it('the year to file has none', async () => {
+    await record({ decided_on: '2026-02-20', paid_on: '2026-02-20' })
+    expect(await dailyJob()).toBe(0)
+    expect([openYears(), closedYears()]).toEqual([[], []])
   })
 })
 
@@ -536,7 +654,7 @@ it('a dividend booked while an empty year loses its reminder gets it back', asyn
     if (chain.some((c) => c.method === 'delete')) dividend('2026-12-19', 50_000)
     return table(chain)
   })
-  await dropEmptyKu31Deadline(ctx, 2026)
+  await settleKu31Deadline(ctx, 2026)
   expect(openYears()).toEqual([2026])
   expect(tables.deadlines!.map((d) => d.id)).not.toContain('r-2026')
 })

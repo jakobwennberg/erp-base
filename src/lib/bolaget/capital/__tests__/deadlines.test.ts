@@ -6,8 +6,8 @@
  * deadline gets none. The deadline writer is mocked; the reads go through
  * the table mock: the open reminders (a paged read) and the reminders of
  * the paying companies. Also the two steps a person's own action takes: the
- * reminder raised or opened again (syncKu31Deadline) and the one of a year
- * whose KU31 turned out empty, removed (dropEmptyKu31Deadline).
+ * reminder raised or opened again (syncKu31Deadline) and the one of a year a
+ * dividend left, kept in place or removed (settleKu31Deadline).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTableMockSupabase } from '@/tests/helpers'
@@ -19,11 +19,15 @@ vi.mock('../../system-deadlines', async (importOriginal) => ({
   writeSystemDeadline: vi.fn(),
 }))
 vi.mock('../dividends', () => ({ ku31YearHasDividend: vi.fn() }))
+vi.mock('@/lib/dates/iso', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/dates/iso')>()),
+  todayIsoStockholm: () => '2026-12-19',
+}))
 
 const { createServiceClient } = await import('@/lib/supabase/server')
 const { writeSystemDeadline } = await import('../../system-deadlines')
 const { ku31YearHasDividend } = await import('../dividends')
-const { raiseLedgerKu31Deadlines, ku31DeadlineDraft, dropEmptyKu31Deadline, syncKu31Deadline, completeCapitalDeadlines } = await import('../deadlines')
+const { raiseLedgerKu31Deadlines, ku31DeadlineDraft, settleKu31Deadline, syncKu31Deadline, completeCapitalDeadlines } = await import('../deadlines')
 
 const PAID = '00000000-0000-4000-8000-00000000c001'
 const REMINDED = '00000000-0000-4000-8000-00000000c002'
@@ -207,7 +211,7 @@ describe('raiseLedgerKu31Deadlines', () => {
   })
 })
 
-describe('dropEmptyKu31Deadline: the payout year\'s reminder once its payout is reported in an earlier year', () => {
+describe('settleKu31Deadline: the payout year\'s reminder once its payout is reported in an earlier year', () => {
   let opCtx: OperationContext
   const warn = vi.fn()
 
@@ -220,7 +224,7 @@ describe('dropEmptyKu31Deadline: the payout year\'s reminder once its payout is 
   })
 
   it('removes the open reminder of a year whose KU31 has nothing left and no file was made for, never completes it', async () => {
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    await settleKu31Deadline(opCtx, 2026)
     expect(vi.mocked(ku31YearHasDividend).mock.calls.map((c) => [c[1], c[2]])).toEqual([[PAID, 2026]])
     expect(mock.findCalls('ku31_filings', 'eq')).toEqual([['company_id', PAID], ['income_year', 2026]])
     expect(mock.findCalls('deadlines', 'delete')).toHaveLength(1)
@@ -233,35 +237,37 @@ describe('dropEmptyKu31Deadline: the payout year\'s reminder once its payout is 
   })
 
   it('lets a dividend the year gets later raise the reminder again', async () => {
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    await settleKu31Deadline(opCtx, 2026)
     mock.setTable('company_settings', { data: { kontrolluppgifter_enabled: false } })
     await syncKu31Deadline(opCtx, 2026)
     const [, companyId, draft, row] = vi.mocked(writeSystemDeadline).mock.calls[0]!
     expect([companyId, draft.sourceKey, row]).toEqual([PAID, 'bolaget:ku31:2026', null])
   })
 
-  it('leaves it while the year still has a dividend to report', async () => {
+  it('leaves it, or raises the one nobody had, while the year still has a dividend to report', async () => {
     vi.mocked(ku31YearHasDividend).mockResolvedValue(true)
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    mock.setTable('company_settings', { data: { kontrolluppgifter_enabled: false } })
+    await settleKu31Deadline(opCtx, 2026)
     expect(mock.findCalls('deadlines', 'delete')).toEqual([])
+    expect(vi.mocked(writeSystemDeadline).mock.calls.map((c) => [c[1], c[2].sourceKey, c[3]])).toEqual([[PAID, 'bolaget:ku31:2026', null]])
   })
 
   it('leaves it when a KU31 file was made for the year: the next file may owe a borttag', async () => {
     mock.setTable('ku31_filings', { data: { last_generated_at: '2027-01-20T10:00:00Z' } })
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    await settleKu31Deadline(opCtx, 2026)
     expect(mock.findCalls('deadlines', 'delete')).toEqual([])
   })
 
   it('logs a failed read and leaves the reminder as it is', async () => {
     mock.setTable('ku31_filings', { data: null, error: { message: 'timeout' } })
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    await settleKu31Deadline(opCtx, 2026)
     expect(mock.findCalls('deadlines', 'delete')).toEqual([])
     expect(warn).toHaveBeenCalled()
   })
 
   it('logs a refused delete', async () => {
     mock.setTable('deadlines', { data: null, error: { message: 'statement timeout' } })
-    await dropEmptyKu31Deadline(opCtx, 2026)
+    await settleKu31Deadline(opCtx, 2026)
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: expect.stringContaining('statement timeout') }))
   })
 })
@@ -282,7 +288,14 @@ describe('syncKu31Deadline: whether the year of a dividend has its reminder', ()
     expect(writeSystemDeadline).toHaveBeenCalledTimes(1)
     mock.setTable('company_settings', { data: { kontrolluppgifter_enabled: true } })
     expect(await syncKu31Deadline(opCtx, 2026, Infinity)).toBe(true)
+    expect(await syncKu31Deadline(opCtx, 2027)).toBe(true)
     expect(writeSystemDeadline).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes the one of a year before the one to file, which the kontrolluppgifter deadline never covers', async () => {
+    mock.setTable('company_settings', { data: { kontrolluppgifter_enabled: true } })
+    expect(await syncKu31Deadline(opCtx, 2025)).toBe(true)
+    expect(vi.mocked(writeSystemDeadline).mock.calls.map((c) => c[2].sourceKey)).toEqual(['bolaget:ku31:2025'])
   })
 
   it('says no when it could not be read, written or opened again', async () => {

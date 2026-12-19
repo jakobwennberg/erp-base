@@ -51,7 +51,7 @@ import { splitDividend, type DistributionRow } from './dividend-math'
 import { checkFreeEquity, type FreeEquityCheck } from './free-equity'
 import { isForeignHolder, kupongskattMessageSv } from './foreign-holders'
 import { dividendDecisionLines, dividendPayoutLines, isAlreadyReversed, postCapitalEntry, reverseCapitalEntry } from './postings'
-import { completeCapitalDeadlines, dropEmptyKu31Deadline, ku31DeadlineKey, syncKu31Deadline, upsertCapitalDeadline } from './deadlines'
+import { completeCapitalDeadlines, ku31DeadlineKey, settleKu31Deadline, syncKu31Deadline, upsertCapitalDeadline } from './deadlines'
 import { ku31IncomeYear, ledgerPaymentDay } from './filing-year'
 import { booksStartBefore, kuSignalLines, ledgerDividendAmount, openingDebtDay, type KuLedgerRow, type OtherYearDividend } from '@/lib/tax/ku-signal'
 import {
@@ -659,7 +659,8 @@ export async function bookDividend(ctx: OperationContext, input: BookDividendInp
     ctx.log.error('[bolaget] dividend booked but not marked', new Error(error.message), { companyId: ctx.companyId, dividendId: dividend.id })
     return { ok: false, code: 'DIVIDEND_UPDATE_FAILED', partialPostedIds: { decision_entry_id: entry.id } }
   }
-  await syncKu31Deadline(ctx, ku31IncomeYear(dividend.payment_date))
+  // A KU31 counts a dividend once it is booked: one filed before did not have it.
+  await syncKu31Deadline(ctx, ku31IncomeYear(dividend.payment_date), Infinity)
   return {
     ok: true,
     data: { dividend_id: dividend.id, status: 'booked', decision_entry_id: entry.id, source_account: source, total_amount: total },
@@ -903,9 +904,11 @@ export async function dividendPayoutCandidates(supabase: SupabaseClient, company
  *
  * That one is open, also when it was closed before the register got this
  * dividend (`since`, in ms): the KU31 filed then did not have it. `reported`
- * is the person's answer to whether KU31 has it already. It says nothing
- * about another dividend of the year, so beside one (`besideOther`) an open
- * reminder stays. Completed, not left out, so nothing raises it again.
+ * is the person's answer that the year's KU31 is filed with every dividend of
+ * the year, this one included, which is all its reminder asks for. Completed,
+ * not left out, so nothing raises it again. But beside another one in the
+ * register (`besideOther`), which somebody may have said is on none, an open
+ * reminder stays.
  */
 async function remindersOfPaidDividend(
   ctx: OperationContext,
@@ -918,7 +921,7 @@ async function remindersOfPaidDividend(
   const toReport = reported === false || (reported === null && payoutYear !== year)
   const reminded = await syncKu31Deadline(ctx, year, toReport ? dividend.since : 0)
   if (reported && !besideOther) await completeCapitalDeadlines(ctx, ku31DeadlineKey(year), 'submitted')
-  if (payoutYear !== year && (reminded || reported)) await dropEmptyKu31Deadline(ctx, payoutYear)
+  if (payoutYear !== year && (reminded || reported)) await settleKu31Deadline(ctx, payoutYear)
 }
 
 export async function payDividend(ctx: OperationContext, input: PayDividendInput, { dryRun }: { dryRun: boolean }): Promise<OperationOutcome<DividendPaid>> {
@@ -1140,7 +1143,7 @@ export async function cancelDividend(ctx: OperationContext, input: CancelDividen
       // The reminder moves back the way it came (remindersOfPaidDividend): the payout is new to its own year when it was another's.
       const payoutYear = payout ? ku31IncomeYear(payout.entry_date) : null
       const reminded = payoutYear === null || (await syncKu31Deadline(ctx, payoutYear, payoutYear === year ? 0 : Infinity))
-      if (reminded) await dropEmptyKu31Deadline(ctx, year)
+      if (reminded) await settleKu31Deadline(ctx, year)
     }
     return { ok: true, data: cancelled, ...(warnings.length > 0 ? { warnings } : {}) }
   }
@@ -1230,7 +1233,7 @@ export async function cancelDividend(ctx: OperationContext, input: CancelDividen
   }
   await syncKu31Deadline(ctx, year)
   // The daily job only looks at the inkomstår to file: an earlier year this leaves without a dividend is settled here.
-  await dropEmptyKu31Deadline(ctx, year)
+  await settleKu31Deadline(ctx, year)
   return { ok: true, data: { ...cancelled, decision_reversal_entry_id: decisionReversal, payout_reversal_entry_id: payoutReversal } }
 }
 
@@ -1499,9 +1502,10 @@ export interface LedgerDividendInput {
   recipients: Array<PartyRef & { amount: number; share_count?: number | null }>
   note?: string | null
   /**
-   * Whether a KU31 filed already has this dividend, as when it was decided
-   * and reported before the books moved here: true keeps the year's reminder
-   * as done, false has it open. Absent when nobody was asked.
+   * Whether the KU31 of the payment day's year is filed with every dividend of
+   * that year, this one included, as when it was filed before the books moved
+   * here: true keeps the year's reminder as done, false has it open. Absent
+   * when nobody was asked.
    */
   ku31_already_filed?: boolean | null
 }

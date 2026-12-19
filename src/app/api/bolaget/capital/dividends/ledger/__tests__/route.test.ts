@@ -17,12 +17,12 @@ vi.mock('@/lib/bolaget/capital/deadlines', () => ({
   syncKu31Deadline: vi.fn(async () => true),
   upsertCapitalDeadline: vi.fn(),
   completeCapitalDeadlines: vi.fn(),
-  dropEmptyKu31Deadline: vi.fn(),
+  settleKu31Deadline: vi.fn(),
   ku31DeadlineKey: (year: number) => `bolaget:ku31:${year}`,
 }))
 
 import { requireAuth } from '@/lib/auth/require-auth'
-import { completeCapitalDeadlines, dropEmptyKu31Deadline, syncKu31Deadline } from '@/lib/bolaget/capital/deadlines'
+import { completeCapitalDeadlines, settleKu31Deadline, syncKu31Deadline } from '@/lib/bolaget/capital/deadlines'
 import { POST } from '../route'
 
 const PAYOUT = '11111111-1111-4111-8111-111111111111'
@@ -118,7 +118,7 @@ describe('POST /api/bolaget/capital/dividends/ledger', () => {
       expect((await post(in2024)).status).toBe(201)
       expect(writes.find((w) => w.table === 'dividends' && w.method === 'insert')?.row).toMatchObject({ payment_date: '2024-05-20', payout_entry_id: PAYOUT })
       expect(vi.mocked(syncKu31Deadline).mock.calls.map((c) => c[1])).toEqual([2024])
-      expect(vi.mocked(dropEmptyKu31Deadline).mock.calls.map((c) => c[1])).toEqual([2026])
+      expect(vi.mocked(settleKu31Deadline).mock.calls.map((c) => c[1])).toEqual([2026])
       expect(completeCapitalDeadlines).not.toHaveBeenCalled()
     })
 

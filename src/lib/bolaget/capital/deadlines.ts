@@ -153,7 +153,8 @@ export function ku31DeadlineDraft(year: number): CapitalDeadlineDraft {
 
 /**
  * The KU31 reminder for a dividend in the register. Left to the existing
- * kontrolluppgifter deadline when the company has turned it on.
+ * kontrolluppgifter deadline when the company has turned it on, but for an
+ * inkomstår before the one to file, which that deadline never covers.
  *
  * A reminder somebody completed or dismissed answers for the dividends the
  * register had then. `dividendSince` (ms) is when it got this one, Infinity
@@ -170,15 +171,17 @@ export async function syncKu31Deadline(ctx: OperationContext, year: number, divi
   // the reminder is written, as when the setting is off (a second reminder
   // beside the kontrolluppgifter one is better than none).
   if (error) ctx.log.warn('KU31 reminder: kontrolluppgifter setting unread, the reminder is written', { message: error.message })
-  if (!error && (data as { kontrolluppgifter_enabled: boolean | null } | null)?.kontrolluppgifter_enabled) return true
+  const ownDeadline = !error && (data as { kontrolluppgifter_enabled: boolean | null } | null)?.kontrolluppgifter_enabled
+  if (ownDeadline && year >= incomeYearToFile(todayIsoStockholm())) return true
   return upsertCapitalDeadline(ctx, ku31DeadlineDraft(year), dividendSince)
 }
 
 /**
- * Remove an inkomstår's open KU31 reminder when its KU31 has no dividend
- * (ku31YearHasDividend). Only a person's own step calls it: one that says a
- * payout belongs to an earlier year, or that cancels a dividend. The daily job
- * never removes a reminder.
+ * An inkomstår's KU31 reminder once one of its dividends has left it. While
+ * the year has another (ku31YearHasDividend) it has a reminder, raised here if
+ * nobody had; else the open one is removed. Only a person's own step calls it:
+ * one that says a payout belongs to an earlier year, or that cancels a
+ * dividend. The daily job never removes a reminder.
  *
  * Removed, not completed, so a dividend the year gets later raises it again
  * (syncKu31Deadline, raiseLedgerKu31Deadlines). Left as it is when a KU31 file
@@ -186,10 +189,13 @@ export async function syncKu31Deadline(ctx: OperationContext, year: number, divi
  * borttag of what it carried (ku-file-identifiers.ts), and when a person
  * completed or dismissed it or is working on it. A failure is logged.
  */
-export async function dropEmptyKu31Deadline(ctx: OperationContext, year: number): Promise<void> {
+export async function settleKu31Deadline(ctx: OperationContext, year: number): Promise<void> {
   try {
     const service = createServiceClient()
-    if (await ku31YearHasDividend(service, ctx.companyId, year)) return
+    if (await ku31YearHasDividend(service, ctx.companyId, year)) {
+      await syncKu31Deadline(ctx, year)
+      return
+    }
     const { data, error } = await service
       .from('ku31_filings')
       .select('last_generated_at')
@@ -211,7 +217,7 @@ export async function dropEmptyKu31Deadline(ctx: OperationContext, year: number)
     // A dividend booked between the check and the delete found its reminder in place and raised none: put it back.
     if ((gone ?? []).length > 0 && (await ku31YearHasDividend(service, ctx.companyId, year))) await upsertCapitalDeadline(ctx, ku31DeadlineDraft(year))
   } catch (error) {
-    ctx.log.warn('[bolaget] empty KU31 reminder check failed', {
+    ctx.log.warn('[bolaget] KU31 reminder check failed', {
       companyId: ctx.companyId,
       year,
       error: error instanceof Error ? error.message : String(error),
