@@ -5,7 +5,7 @@ import { ORE_ROUNDING_ACCOUNT, roundOre } from '@/lib/money'
 import { buildSIEAccountRows } from './account-sync'
 import { mappingsToMap } from './account-mapper'
 import { collectSIEDimensionUsage } from './sie-dimensions'
-import { buildSIEMigrationAdjustmentEntry, buildSIEOpeningBalanceEntry, prepareSIEVouchers, resolveAccumulatingDimensions, resultClosingMovementsOf, seriesNumberedInOrder, validateIBBalance,
+import { buildSIEMigrationAdjustmentEntry, buildSIEOpeningBalanceEntry, isResultClosingDay, prepareSIEVouchers, resolveAccumulatingDimensions, resultClosingMovementsOf, seriesNumberedInOrder, validateIBBalance,
   SIE_ADJUSTED_SKIP_REASONS, sieBookedBalances, type SIEPendingNumberGaps } from './sie-import'
 import { getEffectiveObjectOpeningBalances, getEffectiveOpeningBalances, hasOpeningBalanceVoucherCandidate, parseSIEFile,
   selectObjectOpeningBalances, type ObjectOpeningBalanceSource } from './sie-parser'
@@ -430,9 +430,9 @@ export async function prepareSIEJob(supabase: SupabaseClient, job: SIEJob, deadl
     summary.movements = [...movements]
     // The resultatavslut among this group's vouchers, for the migration
     // adjustment's #RES comparison (resultClosingMovementsOf). The form's
-    // account is only resolved when a voucher falls on the year's last day.
+    // account is only resolved when a voucher falls on a day a closing can.
     const yearEnd = snapshot.parsed.stats.fiscalYearEnd ?? job.fiscal_year_end
-    if (entries.some(entry => entry.date === yearEnd)) {
+    if (entries.some(entry => isResultClosingDay(entry.date,yearEnd))) {
       const closing = resultClosingMovementsOf(entries,yearEnd,await differenceAccount())
       const recorded = new Map(totals.resultClosingMovements ?? [])
       for (const [account,amount] of closing) recorded.set(account,roundOre((recorded.get(account) ?? 0)+amount))
