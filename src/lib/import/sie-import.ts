@@ -1322,11 +1322,22 @@ export function computeVoucherNumberRanges(
 type ClosingLineLike = { account_number: string; debit_amount: number; credit_amount: number }
 
 /**
+ * Whether a verifikat dated `date` can be the resultatavslut of a year ending
+ * `yearEnd`: on the year's last day, and for a year ending 29 February also
+ * on the 28th, where a source system that ends every year on 28 February
+ * dates it. The day rule of result_closing_entry_ids (migration
+ * 20261219153000).
+ */
+export function isResultClosingDay(date: string, yearEnd: string): boolean {
+  return date === yearEnd || (yearEnd.endsWith('-02-29') && date === `${yearEnd.slice(0, 4)}-02-28`)
+}
+
+/**
  * Net (debit - credit) per target account of the file's resultatavslut among
- * the vouchers the import books: dated on the fiscal year's last day, every
- * line on a result account (BAS class 3-8) or on the form's årets resultat
- * account, at least one of each. The shape result_closing_entry_ids reads in
- * the books.
+ * the vouchers the import books: dated when a closing is (isResultClosingDay),
+ * every line on a result account (BAS class 3-8) or on the form's årets
+ * resultat account, at least one of each. The shape result_closing_entry_ids
+ * reads in the books.
  */
 export function resultClosingMovementsOf(
   entries: ReadonlyArray<{ date: string; lines: ReadonlyArray<ClosingLineLike> }>,
@@ -1336,7 +1347,7 @@ export function resultClosingMovementsOf(
   const net = new Map<string, number>()
   if (!fiscalYearEnd) return net
   for (const entry of entries) {
-    if (entry.date !== fiscalYearEnd) continue
+    if (!isResultClosingDay(entry.date, fiscalYearEnd)) continue
     const accounts = entry.lines.map((line) => line.account_number)
     const closingShaped = accounts.every((a) => a === resultAccount || isResultatkonto(a))
       && accounts.some((a) => a === resultAccount) && accounts.some(isResultatkonto)
