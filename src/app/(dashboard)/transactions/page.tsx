@@ -57,6 +57,7 @@ import { AttnLine } from '@/components/ui/attn-line'
 import { useBankLedgerSuggestionNotice } from '@/components/transactions/BankLedgerSuggestionNotice'
 import { usePreviousSystemRowsNotice } from '@/components/transactions/PreviousSystemRowsNotice'
 import TransactionInboxCard from '@/components/transactions/TransactionInboxCard'
+import { COLUMN_CHOOSER_CLASS, COLUMN_SHOWN_CLASS } from '@/components/transactions/list-widths'
 import TransactionHistoryList from '@/components/transactions/TransactionHistoryList'
 import InboxZeroState from '@/components/transactions/InboxZeroState'
 import SkattekontoInboxCard from '@/components/transactions/SkattekontoInboxCard'
@@ -1595,7 +1596,7 @@ export default function TransactionsPage() {
             .eq('status', 'posted')
             .in('id', chunk)
             .eq('company_id', companyId),
-          countUnderlagForJournalEntries(supabase, companyId, chunk.filter((id) => UUID_RE.test(id))).catch(() => null),
+          countUnderlagForJournalEntries(supabase, companyId, chunk.filter((id) => UUID_RE.test(id))).catch(() => null), // soft-fail: this chunk gets no badge, as on a failed entries read above
         ])
         // Soft-fail: keep the chunks that already succeeded.
         if (entriesRes.error) break
@@ -1677,6 +1678,7 @@ export default function TransactionsPage() {
           if (cancelled || !body.data) return
           assistantReadsRef.current[tx.id] = body.data
         } catch {
+          // a warm-up only: the review opens without a prepared read
           return
         }
       }
@@ -4370,6 +4372,7 @@ export default function TransactionsPage() {
         const res = await undoCategorize(id)
         return res.ok
       } catch {
+        // counted as not undone: the report below names it
         return false
       }
     })
@@ -4983,10 +4986,10 @@ export default function TransactionsPage() {
 
             {/* Negative margin + matching padding: the scroll container runs
                 to the panel edges while the columns keep the page padding.
-                On a phone (below sm) a row is its description, the amount and
-                Bokför: Datum, Kategori and Konto hide (the drawer shows them),
-                and so does the chooser that toggles them. */}
-            {/* @container: a row's Bokför label fits itself to the table's width (TransactionInboxCard). */}
+                @container: which columns show, and how long a row's button
+                label is, go by the list's own width (list-widths.ts). In the
+                narrowest lists a row is its description with the date under
+                it, the amount and the button. */}
             <div className="@container overflow-x-auto -mx-4 px-2 md:-mx-6 md:px-4">
               <table className="w-full border-collapse text-[13px]">
                 <thead>
@@ -4997,15 +5000,15 @@ export default function TransactionsPage() {
                         label={t('th_date')}
                         direction={txSort.column === 'date' ? txSort.direction : null}
                         onSort={() => toggleSort('date')}
-                        className="hidden !pl-0 sm:table-cell"
+                        className={cn('!pl-0', COLUMN_SHOWN_CLASS.date)}
                       />
                     )}
                     <th className={cn(TH_CLASS, 'w-full')}>{t('th_description')}</th>
                     {txColumns.has('category') && (
-                      <th className={cn(TH_CLASS, 'hidden sm:table-cell')}>{t('th_category')}</th>
+                      <th className={cn(TH_CLASS, COLUMN_SHOWN_CLASS.category)}>{t('th_category')}</th>
                     )}
                     {txColumns.has('account') && (
-                      <th className={cn(TH_CLASS, 'hidden sm:table-cell')}>{t('th_account')}</th>
+                      <th className={cn(TH_CLASS, COLUMN_SHOWN_CLASS.account)}>{t('th_account')}</th>
                     )}
                     {txColumns.has('amount') && (
                       <SortableTh
@@ -5027,7 +5030,7 @@ export default function TransactionsPage() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="-my-2 ml-2 mr-2 hidden align-middle text-muted-foreground hover:text-foreground sm:inline-flex"
+                            className={cn('-my-2 ml-2 mr-2 hidden align-middle text-muted-foreground hover:text-foreground', COLUMN_CHOOSER_CLASS[txColumns.size < TX_COLUMNS.length ? 'someHidden' : 'allShown'])}
                             aria-label={t('columns_button')}
                             title={t('columns_button')}
                           >

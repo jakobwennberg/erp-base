@@ -2644,6 +2644,11 @@ const INVOICE: Record<string, StructuredErrorEntry> = {
     message_sv: 'Utbetalningen kan bara bokföras för en inskickad begäran som inte redan är bokförd.',
     message_en: 'The payout can only be booked for a submitted request that is not already settled.',
   },
+  ROT_RUT_REQUEST_CANCELLED_OR_REJECTED: {
+    httpStatus: 409,
+    message_sv: 'Begäran om utbetalning är makulerad eller avslagen, så ingen utbetalning kan bokföras mot den.',
+    message_en: 'The payout request is cancelled or rejected, so no payout can be booked against it.',
+  },
   ROT_RUT_SETTLE_AMOUNT_EXCEEDS: {
     httpStatus: 400,
     message_sv:
@@ -3462,6 +3467,21 @@ const INVOICE: Record<string, StructuredErrorEntry> = {
     remediation: {
       description:
         'Set exchange_rate on the invoice (the rate at the taxable-event date) and retry. On an unbooked invoice, POST /api/invoices/{id}/refresh-exchange-rate fetches it from Riksbanken.',
+    },
+  },
+  // Raised by the invoice booking paths (generatePerRateLines, and the issue,
+  // credit and payment doors before they write) for a line whose rate is not
+  // Swedish: an imported OSS sale. Booking it under a Swedish treatment would
+  // put it in ruta 05 of the momsdeklaration.
+  INVOICE_BOOKING_FOREIGN_VAT_RATE: {
+    httpStatus: 400,
+    message_sv:
+      'Fakturan har en rad med en momssats som inte är svensk, till exempel från en OSS-försäljning till ett annat EU-land, och kan inte bokföras här.',
+    message_en:
+      'The invoice has a line at a VAT rate that is not Swedish, for example from an OSS sale to another EU country, and cannot be booked here.',
+    remediation: {
+      description:
+        'The invoice carries a non-Swedish VAT rate on a line, typically an imported OSS sale. Accounted does not book such invoices; nothing was written.',
     },
   },
   INVOICE_SEND_EMAIL_NOT_CONFIGURED: {

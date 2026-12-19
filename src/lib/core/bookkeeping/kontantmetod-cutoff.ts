@@ -76,7 +76,7 @@ import type {
   VatTreatment,
 } from '@/types'
 import { getRevenueAccount } from '@/lib/bookkeeping/invoice-entries'
-import { InvoiceFxRateMissingError } from '@/lib/bookkeeping/invoice-accounts'
+import { InvoiceForeignVatRateError, InvoiceFxRateMissingError } from '@/lib/bookkeeping/invoice-accounts'
 import { oreSettlementResidual } from '@/lib/bookkeeping/ore-rounding'
 import {
   buildCreditNoteLines,
@@ -1519,7 +1519,12 @@ export function buildKontantmetodCarryPlan(
   } catch (err) {
     if (err instanceof UncarriableInvoiceError) throw err
     const noRate = err instanceof InvoiceFxRateMissingError || err instanceof SupplierInvoiceFxRateMissingError
-    throw new UncarriableInvoiceError(doc.reference, noRate ? 'växelkurs till kronor saknas' : ROWS_ARE_NOT_THE_INVOICE, err)
+    const reason = noRate
+      ? 'växelkurs till kronor saknas'
+      : err instanceof InvoiceForeignVatRateError
+        ? 'en rad har en momssats som inte är svensk'
+        : ROWS_ARE_NOT_THE_INVOICE
+    throw new UncarriableInvoiceError(doc.reference, reason, err)
   }
   const finite = built.lines.every(
     (line) => Number.isFinite(line.debit_amount) && Number.isFinite(line.credit_amount),
@@ -1995,6 +2000,13 @@ export async function collectKontantmetodCutoff(
   options: CollectKontantmetodCutoffOptions = {},
 ): Promise<CutoffCollection> {
   const perInvoice = (options.mode ?? 'per_invoice') === 'per_invoice'
+  // The part of an amount still outstanding. A legacy cut-off is judged
+  // against what it booked (inspectKontantmetodCutoffPostings compares the
+  // lines exactly), and it was built on the float quotient: on an exact half
+  // öre multiplyDivideOre lands one öre higher, and a posted legacy cut-off
+  // would read as a conflict. Legacy mode keeps the figures it was built with.
+  const outstandingShare = (amount: number, part: number, whole: number) =>
+    perInvoice ? multiplyDivideOre(amount, roundOre(part), roundOre(whole)) : roundOre(amount * (part / whole))
   let invoices: Array<Record<string, unknown>>
   let supplierInvoices: Array<Record<string, unknown>>
   try {
@@ -2182,7 +2194,7 @@ export async function collectKontantmetodCutoff(
       withoutRate(candidate)
       continue
     }
-    const outstanding = multiplyDivideOre(total, roundOre(outstandingOwn), roundOre(totalOwn))
+    const outstanding = outstandingShare(total, outstandingOwn, totalOwn)
     if (Math.abs(outstanding) < ORE_TOLERANCE) continue
 
     // Scale the moms share to the part still outstanding: a half-paid invoice
@@ -2192,7 +2204,7 @@ export async function collectKontantmetodCutoff(
     // own), so the moms still unreported follows the customer residual, and
     // an unpaid ROT/RUT invoice puts its whole moms into the final period.
     // On a plain invoice the customer share IS the total, so nothing moves.
-    const scaledVat = customerShareOwn === 0 ? 0 : multiplyDivideOre(vat, roundOre(outstandingOwn), roundOre(customerShareOwn))
+    const scaledVat = customerShareOwn === 0 ? 0 : outstandingShare(vat, outstandingOwn, customerShareOwn)
 
     // Moms on a treatment that cannot carry Swedish output moms is a real
     // invoicing error. Surface it instead of quietly folding it into revenue:
@@ -2266,7 +2278,7 @@ export async function collectKontantmetodCutoff(
     const total = Math.abs(totalSek) * sign
     const vat = Math.abs(vatSek) * sign
     const ratio = outstandingOwn / totalOwn
-    const outstanding = multiplyDivideOre(total, roundOre(outstandingOwn), roundOre(totalOwn))
+    const outstanding = outstandingShare(total, outstandingOwn, totalOwn)
     if (Math.abs(outstanding) < ORE_TOLERANCE) continue
 
     const items = (row.items ?? []) as Array<Record<string, unknown>>
@@ -2312,7 +2324,7 @@ export async function collectKontantmetodCutoff(
       id: row.id as string,
       reference,
       outstanding,
-      vat: multiplyDivideOre(vat, roundOre(outstandingOwn), roundOre(totalOwn)),
+      vat: outstandingShare(vat, outstandingOwn, totalOwn),
       reverseCharge: Boolean(row.reverse_charge),
       reverseChargeGroups,
       netByAccount: items
